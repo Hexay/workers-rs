@@ -25,7 +25,7 @@ impl EnvBinding for AnalyticsEngineDataset {
 
 impl JsCast for AnalyticsEngineDataset {
     fn instanceof(val: &JsValue) -> bool {
-        val.is_instance_of::<AnalyticsEngineDataset>()
+        val.is_instance_of::<AnalyticsEngineSys>()
     }
 
     fn unchecked_from_js(val: JsValue) -> Self {

@@ -90,6 +90,27 @@ pub async fn handle_queue_metadata(
     Response::from_json(&metadata)
 }
 
+/// `JsCast` type checks on binding wrappers must return rather than recurse into themselves.
+pub async fn handle_binding_type_checks(
+    _req: Request,
+    env: Env,
+    _data: SomeSharedData,
+) -> Result<Response> {
+    use worker::wasm_bindgen::JsCast;
+
+    let binding = |name: &str| worker::js_sys::Reflect::get(&env, &name.into());
+    let queue = binding("my_queue")?;
+    let fetcher = binding("remote")?;
+    let dataset = binding("HTTP_ANALYTICS")?;
+
+    Response::from_json(&[
+        queue.has_type::<worker::Queue>(),
+        fetcher.has_type::<worker::Fetcher>(),
+        dataset.has_type::<worker::AnalyticsEngineDataset>(),
+        queue.has_type::<worker::Fetcher>(),
+    ])
+}
+
 #[worker::send]
 pub async fn handle_queue_send(req: Request, env: Env, _data: SomeSharedData) -> Result<Response> {
     let uri = req.url()?;

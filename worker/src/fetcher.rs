@@ -94,7 +94,7 @@ impl EnvBinding for Fetcher {
 
 impl JsCast for Fetcher {
     fn instanceof(val: &wasm_bindgen::JsValue) -> bool {
-        val.is_instance_of::<Fetcher>()
+        val.is_instance_of::<worker_sys::Fetcher>()
     }
 
     fn unchecked_from_js(val: wasm_bindgen::JsValue) -> Self {

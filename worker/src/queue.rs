@@ -332,7 +332,7 @@ impl EnvBinding for Queue {
 
 impl JsCast for Queue {
     fn instanceof(val: &JsValue) -> bool {
-        val.is_instance_of::<Queue>()
+        val.is_instance_of::<EdgeQueue>()
     }
 
     fn unchecked_from_js(val: JsValue) -> Self {
