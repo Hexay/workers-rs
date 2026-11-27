@@ -62,10 +62,12 @@ impl From<web_sys::Request> for Request {
     }
 }
 
-/// Extracts the path from an already-serialized WHATWG URL, as returned by
-/// `web_sys::Request::url()`, without reparsing: special-scheme serialization
-/// never emits an empty path, so the first `/` after the host always begins
-/// the path, within which `?` and `#` are always percent-encoded.
+/// Extracts the path from the URL returned by `web_sys::Request::url()`
+/// without a full reparse. A serialized WHATWG URL only needs lexing: the
+/// first `/` after the host begins the path, within which `?` and `#` are
+/// percent-encoded. The runtime hands an incoming request's URL over as it
+/// was received though, so a path that is not in serialized form is
+/// normalized the way `Url::parse(..).path()` would.
 fn path_from_url(url: &str) -> String {
     let host_start = match url.find("://") {
         Some(i) => i + 3,
@@ -77,13 +79,75 @@ fn path_from_url(url: &str) -> String {
             }
         }
     };
-    match url[host_start..].find('/') {
-        Some(i) => {
-            let path = &url[host_start + i..];
-            path[..path.find(['?', '#']).unwrap_or(path.len())].to_string()
-        }
-        None => "/".to_string(),
+    let rest = &url[host_start..];
+    let rest = &rest[rest.find(['/', '\\', '?', '#']).unwrap_or(rest.len())..];
+    let path = &rest[..rest.find(['?', '#']).unwrap_or(rest.len())];
+    if path.is_empty() {
+        "/".to_string()
+    } else if is_serialized_path(path) {
+        path.to_string()
+    } else {
+        normalize_path(path)
     }
+}
+
+/// Whether `Url::parse` would leave this path untouched. Conservative: any
+/// dot or `%2e` at the start of a segment is sent to [`normalize_path`].
+fn is_serialized_path(path: &str) -> bool {
+    let bytes = path.as_bytes();
+    bytes.iter().enumerate().all(|(i, &b)| match b {
+        b'/' => !matches!(bytes.get(i + 1), Some(b'.')) && !bytes[i + 1..].starts_with(b"%2"),
+        b'"' | b'<' | b'>' | b'`' | b'{' | b'}' | b'\\' => false,
+        _ => (0x21..0x7f).contains(&b),
+    })
+}
+
+/// The path state of the WHATWG URL parser for special schemes: `\` is a
+/// separator, tabs and newlines are dropped, dot segments are resolved and
+/// the path percent-encode set is applied.
+fn normalize_path(path: &str) -> String {
+    fn is_single_dot(s: &[u8]) -> bool {
+        s == b"." || s.eq_ignore_ascii_case(b"%2e")
+    }
+    fn is_double_dot(s: &[u8]) -> bool {
+        (1..s.len()).any(|i| is_single_dot(&s[..i]) && is_single_dot(&s[i..]))
+    }
+
+    let cleaned: String = path
+        .chars()
+        .filter(|c| !matches!(c, '\t' | '\n' | '\r'))
+        .collect();
+    let mut segments: Vec<&str> = Vec::new();
+    let mut parts = cleaned[1..].split(['/', '\\']).peekable();
+    while let Some(segment) = parts.next() {
+        let last = parts.peek().is_none();
+        if is_double_dot(segment.as_bytes()) {
+            segments.pop();
+            if last {
+                segments.push("");
+            }
+        } else if !is_single_dot(segment.as_bytes()) {
+            segments.push(segment);
+        } else if last {
+            segments.push("");
+        }
+    }
+
+    let mut out = String::with_capacity(cleaned.len());
+    for segment in segments {
+        out.push('/');
+        for b in segment.bytes() {
+            match b {
+                b' ' | b'"' | b'<' | b'>' | b'`' | b'{' | b'}' | 0..=0x1f | 0x7f..=0xff => {
+                    out.push('%');
+                    out.push(char::from(b"0123456789ABCDEF"[usize::from(b >> 4)]));
+                    out.push(char::from(b"0123456789ABCDEF"[usize::from(b & 15)]));
+                }
+                _ => out.push(char::from(b)),
+            }
+        }
+    }
+    out
 }
 
 impl TryFrom<Request> for web_sys::Request {
@@ -398,6 +462,68 @@ mod test {
         // non-absolute fallbacks retain prior behavior
         assert_eq!(path_from_url("/already/a/path"), "/already/a/path");
         assert_eq!(path_from_url("no-scheme"), "/no-scheme");
+    }
+
+    #[test]
+    fn path_from_url_normalizes_like_url_parse() {
+        // The runtime does not serialize the URL of an incoming request.
+        for (url, path) in [
+            ("http://example.com/public/../admin", "/admin"),
+            ("http://example.com/a/./b/%2e/c/%2E%2e/d", "/a/b/d"),
+            ("http://example.com/a/b/..", "/a/"),
+            ("http://example.com/a/b/.", "/a/b/"),
+            ("http://example.com/../..", "/"),
+            ("http://example.com/a\\b\\..\\c?q=\\", "/a/c"),
+            ("http://example.com\\a", "/a"),
+            (
+                "http://example.com/caf\u{e9}/\u{2713}",
+                "/caf%C3%A9/%E2%9C%93",
+            ),
+            (
+                "http://example.com/a b/\"<>`{}",
+                "/a%20b/%22%3C%3E%60%7B%7D",
+            ),
+            ("http://example.com/a\tb\nc", "/abc"),
+            (
+                "http://example.com/.hidden/..a/a../%2ex",
+                "/.hidden/..a/a../%2ex",
+            ),
+            ("http://example.com//a///b", "//a///b"),
+            (
+                "http://example.com/a;b=c/d,e/f:g/@h/!$&'()*+^|[]~",
+                "/a;b=c/d,e/f:g/@h/!$&'()*+^|[]~",
+            ),
+        ] {
+            assert_eq!(path_from_url(url), path, "{url}");
+            assert_eq!(
+                Url::parse(url).unwrap().path(),
+                path,
+                "url crate disagrees for {url}"
+            );
+        }
+
+        // every combination of the pieces that take part in normalization
+        let pieces = [
+            "/", "\\", ".", "..", "%2e", "%2E", "a", "\u{e9}", " ", "%41", "{",
+        ];
+        let mut count = 0;
+        for a in pieces {
+            for b in pieces {
+                for c in pieces {
+                    // `Url::parse` trims a trailing space off its input
+                    for d in pieces.into_iter().filter(|d| *d != " ") {
+                        let url = format!("http://example.com/{a}{b}{c}{d}");
+                        assert_eq!(
+                            path_from_url(&url),
+                            Url::parse(&url).unwrap().path(),
+                            "{url}"
+                        );
+                        count += 1;
+                    }
+                }
+            }
+        }
+        assert_eq!(count, 13310);
     }
 
     /// Used to add additional helper functions to url::Url
