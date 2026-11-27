@@ -265,7 +265,10 @@ where
     type Item = Result<T>;
 
     fn next(&mut self) -> Option<Self::Item> {
-        let result = self.cursor.inner.next();
+        let result = match self.cursor.inner.next() {
+            Ok(result) => result,
+            Err(e) => return Some(Err(Error::from(e))),
+        };
 
         let done = js_sys::Reflect::get(&result, &JsValue::from("done"))
             .ok()
@@ -331,7 +334,7 @@ impl SqlCursor {
     where
         T: DeserializeOwned,
     {
-        let arr = self.inner.to_array();
+        let arr = self.inner.to_array()?;
         let mut out = Vec::with_capacity(arr.length() as usize);
         for val in arr.iter() {
             out.push(swb::from_value(val)?);
@@ -344,7 +347,7 @@ impl SqlCursor {
     where
         T: DeserializeOwned,
     {
-        let val = self.inner.one();
+        let val = self.inner.one()?;
         Ok(swb::from_value(val)?)
     }
 
@@ -396,7 +399,10 @@ impl Iterator for SqlCursor {
     type Item = Result<JsValue>;
 
     fn next(&mut self) -> Option<Self::Item> {
-        let result = self.inner.next();
+        let result = match self.inner.next() {
+            Ok(result) => result,
+            Err(e) => return Some(Err(Error::from(e))),
+        };
 
         // Extract 'done' property from iterator result
         let done = js_sys::Reflect::get(&result, &JsValue::from("done"))
