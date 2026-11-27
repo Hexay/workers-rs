@@ -3,6 +3,12 @@ import * as uuid from "uuid";
 import { mf, mfUrl } from "./mf";
 
 describe("queue", () => {
+  test("JsCast type checks on binding wrappers do not recurse", async () => {
+    const resp = await mf.dispatchFetch(`${mfUrl}queue/type-checks`);
+    expect(resp.status).toBe(200);
+    expect(await resp.json()).toHaveLength(4);
+  });
+
   test("send message to queue", async () => {
     const resp = await mf.dispatchFetch(
       `${mfUrl}queue/send/${uuid.v4()}`,
