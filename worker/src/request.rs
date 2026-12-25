@@ -52,7 +52,7 @@ impl From<web_sys::Request> for Request {
     fn from(req: web_sys::Request) -> Self {
         Self {
             method: req.method().into(),
-            path: path_from_url(&req.url()),
+            path: normalized_path(&req.url()),
             headers: Headers(req.headers()),
             cf: req.cf().map(Into::into),
             edge_request: req,
@@ -62,10 +62,27 @@ impl From<web_sys::Request> for Request {
     }
 }
 
-/// Extracts the path from an already-serialized WHATWG URL, as returned by
-/// `web_sys::Request::url()`, without reparsing: special-scheme serialization
-/// never emits an empty path, so the first `/` after the host always begins
-/// the path, within which `?` and `#` are always percent-encoded.
+/// The runtime passes on the URL of an incoming request as it was received, so
+/// its path can still contain `..` segments or unencoded characters. Those are
+/// left to the runtime's `URL`, which keeps the `url` crate out of the binary.
+fn normalized_path(url: &str) -> String {
+    let path = path_from_url(url);
+    // A dot segment starts with `.` or `%2e`.
+    let normalized = !path.contains("/.")
+        && !path.contains("/%2")
+        && path
+            .bytes()
+            .all(|b| b.is_ascii_graphic() && !b"\"<>\\^`{}".contains(&b));
+    if normalized {
+        return path;
+    }
+    web_sys::Url::new(url).map_or(path, |url| url.pathname())
+}
+
+/// Extracts the path from an already-serialized WHATWG URL without reparsing:
+/// special-scheme serialization never emits an empty path, so the first `/`
+/// after the host always begins the path, within which `?` and `#` are always
+/// percent-encoded.
 fn path_from_url(url: &str) -> String {
     let host_start = match url.find("://") {
         Some(i) => i + 3,
@@ -413,6 +430,24 @@ mod test {
         assert_eq!(request.method(), Method::Query);
         assert_eq!(request.inner().method(), "QUERY");
         assert_eq!(request.text().await.unwrap(), body);
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    #[wasm_bindgen_test::wasm_bindgen_test]
+    fn incoming_path_is_normalized() {
+        for (path, expected) in [
+            ("/a/b?c=/../d", "/a/b"),
+            ("/public/../admin", "/admin"),
+            ("/public/%2e%2E/admin", "/admin"),
+            ("/public/.%2e/admin?x", "/admin"),
+            ("/public\\..\\admin", "/admin"),
+            ("/a/./b/..", "/a/"),
+            ("/caf\u{e9} {x}", "/caf%C3%A9%20%7Bx%7D"),
+            ("/.well-known/a%2Fb/%20", "/.well-known/a%2Fb/%20"),
+        ] {
+            let url = format!("https://example.com{path}");
+            assert_eq!(normalized_path(&url), expected, "{url}");
+        }
     }
 
     #[test]
